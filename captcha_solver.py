@@ -100,13 +100,6 @@ ProgressHook: TypeAlias = Callable[[str, dict[str, Any]], None]
 
 
 class _ProgressScope(threading.local):
-    """Progress hooks live on the thread, not on the client.
-
-    Provider clients are pooled and shared between requests, so a hook
-    stored on the client would leak one request's events into another
-    request's stream. The hook rides on the thread doing the work.
-    """
-
     hook: ProgressHook | None = None
 
 
@@ -284,7 +277,6 @@ _TARGET_HOST_RE = re.compile(
 
 
 def _host_of(url: str) -> str:
-    """Pull the host out of a URL, scheme and credentials included."""
     rest = url.split("://", 1)[-1]
     rest = rest.split("/", 1)[0].split("?", 1)[0].split("#", 1)[0]
     if "@" in rest:
@@ -436,12 +428,6 @@ def _read_key_file(path: str) -> str:
 
 
 def load_provider_key(env_var: str, path: str) -> str:
-    """Read a provider key from the environment, then from disk.
-
-    The file is stat'ed on every call and re-read only when its mtime
-    moved, so a rotated key is picked up without a restart and a hot path
-    never touches the disk twice for the same value.
-    """
     key = os.environ.get(env_var, "").strip()
     if key:
         return key
@@ -635,8 +621,6 @@ _GATES_LOCK = threading.Lock()
 
 
 def rate_gate(scope: str) -> RateLimitGate:
-    """One cooldown gate per provider account, so a 429 on one key never
-    blocks traffic routed through another."""
     with _GATES_LOCK:
         gate = _GATES.get(scope)
         if gate is None:
@@ -756,11 +740,6 @@ def build_ssl_context(tls_version: str = "1.3") -> ssl.SSLContext:
 
 
 class TLSAdapter(HTTPAdapter):
-    """HTTPAdapter that pins a TLS floor on the connection pool.
-
-    The negotiated version is read back off the live socket after the
-    response lands, so no urllib3 private API is monkeypatched here.
-    """
 
     def __init__(self, ssl_context: ssl.SSLContext | None = None,
                  **kwargs: Any) -> None:
@@ -1526,11 +1505,6 @@ def pick_sitekey(candidates: list[dict[str, Any]],
 
 
 class BaseSolver:
-    """The surface every upstream provider implements.
-
-    `solve` takes the same arguments everywhere, so the fallback ladder in
-    `solve_captcha` can walk providers without knowing which one it holds.
-    """
 
     name: str = "base"
 
@@ -1541,7 +1515,6 @@ class BaseSolver:
         self.last_wait_ms = 0.0
 
     def emit(self, stage: str, payload: dict[str, Any] | None = None) -> None:
-        """Fire a progress event. A broken hook never breaks the solve."""
         hook = current_progress()
         if hook is None:
             return
@@ -2075,12 +2048,6 @@ _SOLVERS: dict[tuple[str, int, float], NopechaSolver] = {}
 
 def get_solver(timeout: int = 180, stall_timeout: float = 0.0,
                api_key: str | None = None) -> NopechaSolver:
-    """Return a pooled Nopecha client.
-
-    The cache key carries the timeout and the stall watchdog, so a health
-    probe that asks for a 10s client can never poison the 300s client the
-    solve path wants.
-    """
     key = (api_key or "").strip()
     if not key:
         key = load_api_key()
@@ -2373,11 +2340,6 @@ _PROVIDER_SOLVERS_LOCK = threading.Lock()
 def get_provider_solver(provider: str, timeout: int = 180,
                         stall_timeout: float = 0.0,
                         api_key: str | None = None) -> BaseSolver:
-    """Return a pooled client for one provider.
-
-    Clients are cached per (provider, key, timeout) so the HTTP session, the
-    TLS context and the cooldown gate are built once instead of per request.
-    """
     if provider == "nopecha":
         return get_solver(timeout=timeout, stall_timeout=stall_timeout,
                           api_key=api_key)
@@ -2403,13 +2365,6 @@ def get_provider_solver(provider: str, timeout: int = 180,
 
 
 class RenderEngine:
-    """One Chromium, one event loop, reused by every render.
-
-    Launching a browser per request costs a second or more of pure overhead
-    and the Playwright sync API cannot be shared between threads. The engine
-    owns a private asyncio loop on a daemon thread, keeps a single browser
-    alive, and hands rendered HTML back to whichever thread asked for it.
-    """
 
     def __init__(self) -> None:
         self._loop: asyncio.AbstractEventLoop | None = None
@@ -2552,12 +2507,6 @@ def _fetch_script_body(url: str, getter: requests.Session,
 def _fetch_script_bundles(urls: list[str], getter: requests.Session,
                           headers: dict[str, str], timeout: int,
                           workers: int = 8) -> list[tuple[str, str]]:
-    """Pull the external bundles in parallel.
-
-    Fetching them one by one paid the full round trip of every bundle
-    before the first key could even be looked at. In parallel the wall
-    clock is the slowest bundle, not the sum of them.
-    """
     if not urls:
         return []
     if len(urls) == 1:
@@ -3089,8 +3038,6 @@ def solve_captcha(url: str, sitekey: str | None = None,
     for provider_index, provider_name in enumerate(providers):
         if token is not None:
             break
-        # An api_key override belongs to the provider it was handed for -
-        # the named one, or the head of the chain when the run is "auto".
         provider_key = api_key if provider_index == 0 else None
         try:
             active_solver = (
@@ -3777,11 +3724,6 @@ def create_app() -> FastAPI:
 
     @service.post("/solve/stream")
     async def solve_stream(payload: SolveRequest) -> StreamingResponse:
-        """Solve one target and stream progress as server-sent events.
-
-        The solve itself stays synchronous - it runs on a worker thread -
-        while the transport streams every stage as it happens.
-        """
         try:
             url = normalize_target(payload.url)
         except ValueError as exc:
@@ -3832,7 +3774,6 @@ def create_app() -> FastAPI:
 
     @service.post("/solve/bulk/stream")
     async def solve_bulk_stream(payload: BulkSolveRequest) -> StreamingResponse:
-        """Solve many targets, streaming one event per finished target."""
         targets = _bulk_targets(payload)
         concurrency = max(1, min(payload.concurrency, 64))
         loop = asyncio.get_running_loop()
